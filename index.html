@@ -83,20 +83,24 @@
       <section id="method" class="panel method-panel">
         <p class="eyebrow">Módszer</p>
         <h2>Hogyan becsül területet az alkalmazás?</h2>
-        <p class="method-lead">Az OÉNY nem ad vissza hiteles, tulajdoni lap szerinti területet – csak a térképi körvonalat (<code>outline</code>). Ez a körvonal a valódi telekhatárnál szélesebb, ezért nyers területe túl nagy. Az alkalmazás ezt egyetlen geometriai modellel korrigálja.</p>
+        <p class="method-lead">Az OÉNY nem ad vissza hiteles, tulajdoni lap szerinti területet – csak a térképi körvonalat (<code>outline</code>). Ez a körvonal a valódi telekhatár kifelé tolt, lekerekített változata, ezért nyers területe túl nagy. Az alkalmazás a torzítást geometriailag visszafejti, és a helyreállított telekhatárból számol.</p>
 
         <div class="method-grid">
           <article>
-            <h3>1. Nyers körvonal</h3>
-            <p>A körvonalból a Gauss-féle (cipőfűző) képlettel terület, az élhosszak összegéből peremhossz adódik. Lyukas telkeknél a belső gyűrűk területe levonódik – pl. a pápai 7-es hrsz lyukas, és a lyuk helyesen kikerül a területből.</p>
+            <h3>1. A körvonal modellje</h3>
+            <p>A körvonal a valódi határ közel állandó <code>d</code> szélességű, kifelé tolt offsetje, lekerekített sarkokkal. A lekerekítés kis, ~0,19 m-es húrokból álló körívekként jelenik meg a koordinátákban – és ezeknek az íveknek a sugara pontosan <code>d</code>.</p>
           </article>
           <article>
-            <h3>2. Lekerekített offset</h3>
-            <p>A körvonal a valódi határ közel állandó <code>d</code> szélességű, kifelé tolt, lekerekített offsetje. Visszafelé becsülve: <code>A = A_raw − P_raw·d + π·d²</code>. A <code>P_raw·d</code> a körbefutó peremcsík, a <code>π·d²</code> a lekerekített sarkok.</p>
+            <h3>2. Mért offset sugár</h3>
+            <p>A <code>d</code> ezért telkenként megmérhető: a rövid szakaszokból álló ívekre kört illesztünk, és a leghosszabb ívek egybehangzó sugara adja a mért <code>d</code>-t (jellemzően 1,85–2,25 m — telkenként eltér!). Ha nincs mérhető ív, az app a 2,0 m-es alapértékre vált.</p>
           </article>
           <article>
-            <h3>3. Az offset sugár</h3>
-            <p>A <code>d</code> rögzített, ≈ 2,0 m. Ismert területű telkeken ez adja a legkisebb hibát (RMSE ≈ 28 m², minden telek ±5%-on belül), és a korrekció minden magyar településre alkalmazható.</p>
+            <h3>3. Rekonstruált telekhatár</h3>
+            <p>A hosszú egyenes élek a valódi kataszteri élek <code>d</code>-vel eltolt párhuzamosai. Az éleket <code>d</code>-vel visszatoljuk és a szomszédos élek egyeneseit metsszük: így a sarkok pontosan visszaállnak, a lekerekítés eltűnik. Az előnézet ezt a helyreállított határt rajzolja ki, és a terület is ebből adódik.</p>
+          </article>
+          <article>
+            <h3>4. Tartalék: zárt képlet</h3>
+            <p>Ha a rekonstrukció nem lehetséges, marad a zárt képlet a mért <code>d</code>-vel: <code>A = A_raw − P_raw·d + π·d²·(1 − lyukak száma)</code>. A lyuktag azért kell, mert a dilatáció a lyukakat éles sarkokkal zsugorítja – lyukanként ~<code>π·d²</code>-t torzítana a korrekció nélkül.</p>
           </article>
         </div>
 
@@ -127,22 +131,23 @@
             <div class="proof-legend">
               <span class="lg lg-outline">9-es saját körvonala · kifelé tolva</span>
               <span class="lg lg-hole">7-es lyuka · befelé tolva</span>
-              <span class="lg lg-gap">rés ≈ 4,1 m = 2·d</span>
+              <span class="lg lg-gap">rés ≈ 4,0 m = d₇ + d₉</span>
             </div>
           </div>
 
-          <p>Az OÉNY minden telek határát a saját területétől kb. <code>d</code>-vel kifelé tolva rajzolja meg. Ezért a 9-es saját körvonala (kifelé) és a 7-es lyuka (befelé) ugyanazt a vonalat <code>2·d ≈ 4,1 m</code> távolságban mutatja – ebből <code>d ≈ 2,05 m</code> jön ki, ami független megerősítése az ismert telkeken kapott <code>d = 2,0 m</code> értéknek.</p>
+          <p>Az OÉNY minden telek határát a saját <code>d</code>-jével kifelé tolva rajzolja meg. A sarokívekből mérve a két telek sugara eltér: <code>d₇ ≈ 2,14 m</code> és <code>d₉ ≈ 1,86 m</code> – és a 9-es saját körvonala (kifelé) meg a 7-es lyuka (befelé) épp <code>d₇ + d₉ ≈ 4,0 m</code> távolságban fut. A két, egymástól függetlenül rekonstruált határvonal néhány centiméteren belül ugyanaz a vonal – ez a mért, telkenkénti <code>d</code> modell közvetlen igazolása.</p>
 
           <ul class="proof-list">
             <li>Belső azonosság: 7-es körvonal = 7-es telek + 9-es lyuk → 12 300 = 10 448 + 1 852 m².</li>
-            <li>9-es valódi területe a saját körvonalából (erodálva): 2 234 m².</li>
-            <li>9-es valódi területe a 7-es lyukából (dilatálva): 2 238 m².</li>
-            <li>A két, egymástól független becslés eltérése: 0,2%.</li>
+            <li>9-es területe a saját körvonalából rekonstruálva (d₉ = 1,86 m): 2 260 m².</li>
+            <li>9-es területe a 7-es lyukából rekonstruálva (d₇ = 2,14 m): 2 267 m².</li>
+            <li>A két, egymástól független rekonstrukció eltérése: 0,3%, a határvonalak legnagyobb eltérése ~4 cm.</li>
           </ul>
         </div>
       </section>
     </main>
 
+    <script src="derounding.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

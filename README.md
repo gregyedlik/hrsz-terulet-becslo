@@ -15,28 +15,29 @@ Estimate the area of a Hungarian land parcel (cadastral lot number, *helyrajzi s
 Hungary's public building-registry API (**OÉNY**, `oeny.hu/hk-api`) exposes a parcel's **map outline**, but it does **not** return the official, title-deed area. This app:
 
 1. looks up a parcel by settlement + lot number (HRSZ),
-2. computes the raw polygon area and perimeter from the outline (shoelace formula, holes subtracted),
-3. applies a geometric **rounded-offset correction** to estimate the true parcel area,
-4. shows the outline preview and the underlying numbers.
+2. **measures the outline's offset radius** from its rounded corners, per parcel,
+3. **reconstructs the ideal parcel boundary** (straight edges, sharp corners) and renders it over the raw outline,
+4. estimates the area from the reconstructed geometry (closed-form offset correction as fallback),
+5. shows the preview and the underlying numbers.
 
 It is a **working estimate**, not an authoritative area. Always verify against the title deed for legal use.
 
 ### How the estimate works
-The OÉNY outline is consistently *wider* than the legal boundary — it behaves like the true boundary pushed outward by a roughly constant width `d`, with rounded corners. Reversing that offset:
+The OÉNY outline is consistently *wider* than the legal boundary: it is the true parcel polygon pushed outward by a per-parcel constant width `d`, with rounded corners. Two facts make that reversible (`derounding.js`):
+
+1. **The corner arcs have radius exactly `d`.** The rounding is tessellated into ~0.19 m chords, so fitting circles to the short-segment runs measures `d` per parcel (weighted toward long arcs, whose fits are far more reliable). Measured values vary between roughly **1.85 and 2.25 m from parcel to parcel** — a fixed global `d = 2.0 m` (this app's original method) leaves an error of `P·(d_true − 2.0)`, which was the dominant error source.
+2. **Every straight cadastral edge appears as a parallel line offset outward by `d`.** Shifting the long edges back inward by the measured `d` and intersecting consecutive edge lines restores the exact corners; genuinely curved boundary sections are offset point by point. The app draws this reconstructed boundary in the preview, and the area estimate is its polygon area.
+
+When the reconstruction fails its internal sanity checks, the app falls back to the closed-form correction with the measured `d`:
 
 ```
-A ≈ A_raw − P_raw · d + π · d²
+A ≈ A_raw − P_raw · d + π · d² · (1 − number_of_holes)
 ```
 
-- `A_raw` — raw polygon area of the outline (shoelace; interior rings/holes subtracted),
-- `P_raw · d` — the perimeter strip removed when shrinking inward by `d`,
-- `π · d²` — the rounded-corner correction,
-- `d ≈ 2.0 m` — a fixed offset radius, empirically the best fit against parcels with known areas (RMSE ≈ 28 m², all test parcels within ±5%).
-
-The correction works for any Hungarian settlement, because `d` reflects how the OÉNY map is drawn rather than anything parcel-specific.
+The `(1 − holes)` factor is new: dilation adds rounded arcs (+π·d² in total) along the outer ring but shrinks holes with sharp corners, so the old `+π·d²` overestimated donut-shaped parcels by ~π·d² ≈ 12.6 m² per hole.
 
 ### Self-check: a parcel inside a parcel
-A nice independent validation lives in the app's *Módszer* (Method) section. A donut-shaped lot's **hole is itself another parcel**, so the same physical boundary appears twice in the public data: once as the inner parcel's own outline (drawn ~`d` outward) and once as the hole in the surrounding parcel (drawn ~`d` inward). The two renderings sit a near-constant **≈ 2·d** apart — independently recovering `d ≈ 2 m` straight from public geometry, with no known areas needed. Recovering the inner parcel's area both ways (eroding one outline vs. dilating the hole) agrees to within ~0.2%.
+A nice independent validation lives in the app's *Módszer* (Method) section. A donut-shaped lot's **hole is itself another parcel**, so the same physical boundary appears twice in the public data: once as the inner parcel's own outline (drawn `d` outward) and once as the hole in the surrounding parcel (drawn `d` inward). Measuring each parcel's own radius from its corner arcs and reconstructing both, the two independently recovered boundaries coincide to within a few centimeters, and the two area estimates agree to ~0.3% — with no known areas used anywhere. `node test.mjs` runs this live check plus synthetic round-trip tests (known polygons dilated the way OÉNY draws outlines must reconstruct exactly).
 
 ### Run it
 Requires only Python 3 (standard library, no dependencies):
@@ -57,7 +58,8 @@ The OÉNY API rejects cross-origin browser requests (it returns `403` whenever a
 ### Tech
 - Vanilla JS + HTML + CSS, no build step, no framework.
 - Python 3 standard-library HTTP server acting as a static host + OÉNY CORS proxy.
-- Geometry: shoelace area and perimeter on GeoJSON `Polygon` / `MultiPolygon` (EOV / Hungarian projected coordinates, metres).
+- Geometry (`derounding.js`, dependency-free): per-parcel radius estimation by circle-fitting corner arcs, ideal-boundary reconstruction by edge offsetting + line intersection, shoelace area on GeoJSON `Polygon` / `MultiPolygon` (EOV / Hungarian projected coordinates, metres).
+- Tests: `node test.mjs` (synthetic dilate→reconstruct round-trips + the live 7/9 hole self-check).
 
 ---
 
@@ -67,28 +69,29 @@ The OÉNY API rejects cross-origin browser requests (it returns `403` whenever a
 Az OÉNY publikus API-ja (`oeny.hu/hk-api`) visszaadja egy telek **térképi körvonalát**, de **nem** ad hiteles, tulajdoni lap szerinti területet. Ez az app:
 
 1. helyrajzi szám (HRSZ) + település alapján lekér egy telket,
-2. a körvonalból nyers sokszögterületet és peremhosszt számol (Gauss-/cipőfűző-képlet, a lyukak levonva),
-3. egy geometriai **lekerekített offset korrekcióval** megbecsüli a valódi telekterületet,
-4. megmutatja a körvonal előnézetét és a háttéradatokat.
+2. a körvonal lekerekített sarkaiból **telkenként megméri az offset sugarat**,
+3. **rekonstruálja az ideális telekhatárt** (egyenes élek, éles sarkok), és a nyers körvonal fölé rajzolja,
+4. a területet a rekonstruált geometriából becsüli (tartalékként zárt képletes offset korrekció),
+5. megmutatja az előnézetet és a háttéradatokat.
 
 Ez **munkabecslés**, nem hiteles területadat. Jogi felhasználás előtt mindig ellenőrizd a tulajdoni lapon.
 
 ### Hogyan becsül?
-Az OÉNY körvonal következetesen *szélesebb* a valódi telekhatárnál — úgy viselkedik, mintha a valódi határt kb. állandó `d` szélességgel kifelé tolnák, lekerekített sarkokkal. Ezt visszafelé becsülve:
+Az OÉNY körvonal következetesen *szélesebb* a valódi telekhatárnál: a valódi telekpoligon telkenként állandó `d` szélességgel kifelé tolt, lekerekített sarkú változata. Két tény teszi ezt visszafejthetővé (`derounding.js`):
+
+1. **A sarokívek sugara pontosan `d`.** A lekerekítés ~0,19 m-es húrokra van felbontva, így a rövid szakaszokból álló ívekre kört illesztve a `d` telkenként megmérhető (a hosszú ívek súlyozásával, mert azok illesztése sokkal megbízhatóbb). A mért érték telkenként kb. **1,85 és 2,25 m között** változik — a korábbi rögzített `d = 2,0 m` hibája `P·(d_valós − 2,0)`, és ez volt a becslés fő hibaforrása.
+2. **Minden egyenes kataszteri él a körvonalban `d`-vel kifelé tolt párhuzamosként jelenik meg.** A hosszú éleket a mért `d`-vel visszatolva és a szomszédos élek egyeneseit metszve a sarkok pontosan visszaállnak; a valóban íves határszakaszok pontonként tolódnak vissza. Az app ezt a rekonstruált határt rajzolja ki, és a terület ennek a sokszögnek a területe.
+
+Ha a rekonstrukció nem megy át a belső ellenőrzéseken, marad a zárt képlet a mért `d`-vel:
 
 ```
-A ≈ A_raw − P_raw · d + π · d²
+A ≈ A_raw − P_raw · d + π · d² · (1 − lyukak száma)
 ```
 
-- `A_raw` — a körvonal nyers sokszögterülete (cipőfűző-képlet; a belső gyűrűk / lyukak levonva),
-- `P_raw · d` — a befelé tolásnál eltűnő peremcsík,
-- `π · d²` — a lekerekített sarkok korrekciója,
-- `d ≈ 2,0 m` — rögzített offset sugár, ismert területű telkekre illesztve a legkisebb hibával (RMSE ≈ 28 m², a tesztelt telkek ±5%-on belül).
-
-A korrekció bármely magyar településre működik, mert a `d` az OÉNY-térkép rajzolási módját tükrözi, nem telekspecifikus adat.
+Az `(1 − lyukak)` szorzó új: a dilatáció a külső gyűrű mentén íves sarkokat ad (+π·d² összesen), a lyukakat viszont éles sarkokkal zsugorítja, így a régi `+π·d²` a lyukas telkeket lyukanként ~π·d² ≈ 12,6 m²-rel felülbecsülte.
 
 ### Önellenőrzés: telek a telekben
-Az app *Módszer* szekciójában egy szép, független ellenőrzés található. Egy lyukas telek **lyuka maga egy másik telek**, így ugyanaz a fizikai határvonal kétszer szerepel a publikus adatokban: egyszer a belső telek saját körvonalaként (~`d`-vel kifelé rajzolva), egyszer a körülvevő telek lyukaként (~`d`-vel befelé rajzolva). A két rajz közel állandó **≈ 2·d** távolságban van — ebből a `d ≈ 2 m` közvetlenül, publikus geometriából adódik, ismert területek nélkül. A belső telek területét kétféleképpen visszaszámolva (az egyik körvonal erodálása vs. a lyuk dilatálása) az eredmény ~0,2%-on belül egyezik.
+Az app *Módszer* szekciójában egy szép, független ellenőrzés található. Egy lyukas telek **lyuka maga egy másik telek**, így ugyanaz a fizikai határvonal kétszer szerepel a publikus adatokban: egyszer a belső telek saját körvonalaként (`d`-vel kifelé rajzolva), egyszer a körülvevő telek lyukaként (`d`-vel befelé rajzolva). Mindkét telek saját sugarát a sarokívekből megmérve és mindkét geometriát rekonstruálva a két, egymástól függetlenül visszaállított határvonal néhány centiméteren belül egybeesik, a két területbecslés ~0,3%-on belül egyezik — ismert terület felhasználása nélkül. A `node test.mjs` ezt az élő ellenőrzést és szintetikus oda-vissza teszteket futtat (ismert poligonokat OÉNY-módra dilatálva a rekonstrukciónak pontosan vissza kell adnia őket).
 
 ### Indítás
 Csak Python 3 kell (standard könyvtár, függőség nélkül):

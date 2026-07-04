@@ -1,11 +1,10 @@
 (function () {
   const API_BASE = "/api/oeny";
   const DEFAULT_SETTLEMENT = { name: "Pápa", kshCode: "31945" };
-  const DEFAULT_OFFSET_METERS = 2.0;
+  const FALLBACK_OFFSET_METERS = 2.0; // used only when no corner arcs are measurable
 
   const state = {
     settlement: DEFAULT_SETTLEMENT,
-    offsetMeters: DEFAULT_OFFSET_METERS,
     lastResult: null,
   };
 
@@ -110,14 +109,17 @@
     return polygonsFor(geometry).flatMap((polygon) => polygon.flatMap((ring) => ring));
   }
 
-  function offsetArea(rawArea, rawPerimeter, meters) {
-    const corrected = rawArea - rawPerimeter * meters + Math.PI * meters * meters;
-    return Math.max(0, corrected);
-  }
-
   function estimateArea(result) {
     if (!result) return NaN;
-    return offsetArea(result.rawArea, result.rawPerimeter, state.offsetMeters);
+    if (result.reconstruction && result.reconstruction.ok) {
+      return result.reconstruction.area;
+    }
+    return Derounding.offsetFormulaArea(
+      result.rawArea,
+      result.rawPerimeter,
+      result.radius,
+      result.holeCount,
+    );
   }
 
   function setStatus(message, type = "neutral") {
@@ -185,6 +187,8 @@
       <tr><th>Befoglaló méret</th><td>${escapeHtml(result.bboxLabel)}</td></tr>
       <tr><th>Peremhossz</th><td>${escapeHtml(formatNumber(result.rawPerimeter, 1))} m</td></tr>
       <tr><th>Koordinátapontok</th><td>${escapeHtml(result.pointCount)}</td></tr>
+      <tr><th>Offset sugár (d)</th><td>${escapeHtml(formatNumber(result.radius, 3))} m · ${result.radiusMeasured ? "sarokívekből mérve" : "alapértelmezett"}</td></tr>
+      <tr><th>Módszer</th><td>${result.reconstruction?.ok ? "ideális geometria rekonstrukció" : "zárt képletes offset korrekció"}</td></tr>
     `;
   }
 
@@ -209,31 +213,51 @@
     const viewHeight = 250;
     const scale = Math.min((viewWidth - padding * 2) / width, (viewHeight - padding * 2) / height);
 
-    const paths = polygonsFor(result.geometry)
-      .map((polygon) => {
-        const rings = polygon.map((ring) =>
-          ring
-            .map((point, index) => {
-              const x = padding + (point[0] - minX) * scale;
-              const y = padding + (maxY - point[1]) * scale;
-              return `${index === 0 ? "M" : "L"} ${x.toFixed(2)} ${y.toFixed(2)}`;
-            })
-            .join(" "),
-        );
-        return `${rings.join(" ")} Z`;
-      })
-      .join(" ");
+    const toPath = (geometry) =>
+      polygonsFor(geometry)
+        .map((polygon) => {
+          const rings = polygon.map((ring) =>
+            ring
+              .map((point, index) => {
+                const x = padding + (point[0] - minX) * scale;
+                const y = padding + (maxY - point[1]) * scale;
+                return `${index === 0 ? "M" : "L"} ${x.toFixed(2)} ${y.toFixed(2)}`;
+              })
+              .join(" "),
+          );
+          return `${rings.join(" ")} Z`;
+        })
+        .join(" ");
+
+    const reconstructed = result.reconstruction?.ok
+      ? `<path class="ideal-outline" fill-rule="evenodd" d="${escapeHtml(toPath(result.reconstruction.geometry))}"></path>`
+      : "";
+    const legend = result.reconstruction?.ok
+      ? `<span class="outline-legend"><i class="lg-raw"></i> OÉNY körvonal · <i class="lg-ideal"></i> rekonstruált telekhatár</span>`
+      : `<span>${escapeHtml(result.lotNumber)} körvonal</span>`;
 
     target.innerHTML = `
-      <svg viewBox="0 0 ${viewWidth} ${viewHeight}" role="img" aria-label="Telek körvonala">
-        <path class="raw-outline" d="${escapeHtml(paths)}"></path>
+      <svg viewBox="0 0 ${viewWidth} ${viewHeight}" role="img" aria-label="Telek körvonala és rekonstruált határa">
+        <path class="raw-outline" fill-rule="evenodd" d="${escapeHtml(toPath(result.geometry))}"></path>
+        ${reconstructed}
       </svg>
-      <span>${escapeHtml(result.lotNumber)} körvonal</span>
+      ${legend}
     `;
   }
 
-  function strategyLabel() {
-    return `Offset becslés (${formatNumber(state.offsetMeters, 2)} m)`;
+  function strategyLabel(result) {
+    if (!result) return "Becsült terület";
+    const radiusLabel = `${result.radiusMeasured ? "mért" : "alap"} d = ${formatNumber(result.radius, 2)} m`;
+    return result.reconstruction?.ok
+      ? `Rekonstruált geometria (${radiusLabel})`
+      : `Offset képlet (${radiusLabel})`;
+  }
+
+  function strategyBody(result) {
+    if (result.reconstruction?.ok) {
+      return "A körvonalból visszaállított ideális telekhatár területe. Munkabecslés, nem hiteles területadat.";
+    }
+    return "A geometria nem volt rekonstruálható, zárt képletes offset becslés. Munkabecslés, nem hiteles területadat.";
   }
 
   function renderCurrentResult() {
@@ -242,9 +266,9 @@
 
     setResultCard(
       "#estimatedResult",
-      strategyLabel(),
+      strategyLabel(result),
       formatArea(estimateArea(result)),
-      "Munkabecslés, nem hiteles területadat.",
+      strategyBody(result),
     );
     renderDetails(result);
     renderOutline(result);
@@ -267,6 +291,10 @@
     const bboxWidth = bbox.max && bbox.min ? bbox.max.x - bbox.min.x : NaN;
     const bboxHeight = bbox.max && bbox.min ? bbox.max.y - bbox.min.y : NaN;
 
+    const measuredRadius = Derounding.estimateRadius(geometry);
+    const radius = measuredRadius ?? FALLBACK_OFFSET_METERS;
+    const reconstruction = Derounding.reconstruct(geometry, radius);
+
     return {
       id: exact.id,
       lotNumber: outline.lotNumber || exact.lotNumber || lotNumber,
@@ -276,6 +304,10 @@
       points,
       rawArea: geometryArea(geometry),
       rawPerimeter: geometryPerimeter(geometry),
+      holeCount: Derounding.countHoles(geometry),
+      radius,
+      radiusMeasured: measuredRadius !== null,
+      reconstruction,
       pointCount: points.length,
       bboxLabel: Number.isFinite(bboxWidth) && Number.isFinite(bboxHeight)
         ? `${formatNumber(bboxWidth)} m x ${formatNumber(bboxHeight)} m`
@@ -313,7 +345,7 @@
     if (!result) return;
     const lines = [
       `${result.settlementName} ${result.lotNumber} hrsz.`,
-      `${strategyLabel()}: ${formatArea(estimateArea(result))}`,
+      `${strategyLabel(result)}: ${formatArea(estimateArea(result))}`,
       `Peremhossz: ${formatNumber(result.rawPerimeter, 1)} m`,
     ];
     await navigator.clipboard.writeText(lines.join("\n"));

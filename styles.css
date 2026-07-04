@@ -340,13 +340,44 @@ tbody tr:nth-child(even) {
 
 .outline-preview path.raw-outline {
   fill: #dfeede;
+  stroke: var(--muted);
+  stroke-width: 1;
+  stroke-dasharray: 5 4;
+  fill-opacity: 0.55;
+}
+
+.outline-preview path.ideal-outline {
+  fill: #ffffff;
+  fill-opacity: 0.65;
   stroke: var(--accent);
   stroke-width: 2;
+  stroke-linejoin: miter;
 }
 
 .outline-preview span {
   align-self: end;
   margin-bottom: 10px;
+}
+
+.outline-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.outline-legend i {
+  display: inline-block;
+  width: 18px;
+  height: 0;
+  vertical-align: middle;
+}
+
+.outline-legend .lg-raw {
+  border-top: 2px dashed var(--muted);
+}
+
+.outline-legend .lg-ideal {
+  border-top: 2px solid var(--accent);
 }
 
 code {
